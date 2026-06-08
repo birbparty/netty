@@ -123,17 +123,31 @@ proc rawSend(reactor: Reactor, address: Address, packet: string) =
 > `punchThrough` unsupported on 3DS in this iteration. Don't leave it as a latent
 > crash with no note.
 
-## Receive path — NOT a problem (corrected)
+## Receive path — needs a branch, but for a *compile* reason (spike finding)
 
-`readParts` (`src/netty.nim:278`) reads `recvFrom(buf, len, host, port)`, but
-netty matches inbound packets to connections **purely by the 32-bit `connId`** in
-the packet header: `getConn(part.connId)` (line 313) → `getConn` matches
-`conn.id == connId` (line 119). The source-address string is consulted **only**
-to stamp a *newly created* connection (line 316), never to route a reply to an
-existing one. So the client's reply (carrying the connId from `connect`) is matched
-regardless of how libctru formats the source host. (And it's dotted-decimal via
-`inet_ntoa` anyway.) **There is no recv-side string-matching bug** — an earlier
-draft of this doc claimed one; it was wrong. No `recvFrom` branch is needed.
+Two separate things about the recv path:
+
+1. **Matching is NOT a problem.** netty matches inbound packets to connections
+   **purely by the 32-bit `connId`** in the packet header: `getConn(part.connId)`
+   (line 313) → `getConn` matches `conn.id == connId` (line 119). The
+   source-address string is consulted **only** to stamp a *newly created*
+   connection (line 316), never to route a reply to an existing one. So the
+   client's reply (carrying the connId from `connect`) is matched regardless of
+   how libctru formats the source host. There is no recv-side string-matching
+   bug — an earlier draft claimed one; it was wrong.
+
+2. **But `recvFrom` must still be bypassed (NEW — found by the §01 spike).**
+   libctru has **no IPv6**, so `struct sockaddr_in6` is an incomplete type — and
+   Nim's `net.recvFrom` *and* `nativesockets.getLocalAddr` both declare a
+   `sockaddr_in6` for dual-stack handling, which fails to compile. Because Nim
+   only emits *referenced* procs, the fix is to not call them on ds3: a raw
+   `recvFrom3ds` (recvfrom + `inet_ntoa`/`ntohs`) replaces `socket.recvFrom` in
+   `readParts`, and `localPort3ds` (getsockname) replaces `getLocalAddr` (line
+   472). Same trick that lets the direct `socket()`/`bind`/`sendto` keep
+   `createNativeSocket`/`bindAddr`/`sendTo` out of the build. (One more spike
+   finding: `nativesockets`' module init references `AF_UNIX`, also absent in
+   libctru → `--passC:"-DAF_UNIX=1"` in `nim.cfg`; netty never uses Unix sockets.)
+   See `verify/ds3/SPIKE-RESULTS.md`.
 
 ## Keep the desktop path untouched
 
