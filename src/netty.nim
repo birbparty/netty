@@ -1,6 +1,11 @@
 import flatty/binny, hashes, nativesockets, net, netty/timeseries, random,
     sequtils, std/monotimes, strformat, times, os
 
+when defined(ds3):
+  import netty/ctru3ds
+elif defined(vita):
+  import netty/vitanet
+
 export Port, timeseries
 
 const
@@ -193,7 +198,14 @@ proc rawSend(reactor: Reactor, address: Address, packet: string) =
     if reactor.r.rand(1.0) <= reactor.debug.dropRate:
       return
   try:
-    reactor.socket.sendTo(address.host, address.port, packet)
+    when defined(ds3):
+      rawSend3ds(reactor.socket.getFd().cint, address.host,
+                 address.port.uint16, packet)
+    elif defined(vita):
+      rawSendVita(reactor.socket.getFd().cint, address.host,
+                  address.port.uint16, packet)
+    else:
+      reactor.socket.sendTo(address.host, address.port, packet)
   except:
     return
 
@@ -274,14 +286,39 @@ proc readParts(reactor: Reactor) =
 
   for _ in 0 ..< 1000:
     var byteLen: int
-    try:
-      byteLen = reactor.socket.recvFrom(
-        buf, reactor.debug.maxUdpPacket + headerSize, host, port
+    when defined(ds3):
+      # Nim's net.recvFrom pulls in struct sockaddr_in6, which libctru lacks.
+      var rport: uint16
+      byteLen = recvFrom3ds(
+        reactor.socket.getFd().cint,
+        buf, reactor.debug.maxUdpPacket + headerSize, host, rport
       )
-    except:
-      when defined(nettyMagicSleep):
-        sleep(1)
-      break
+      if byteLen < 0:
+        when defined(nettyMagicSleep):
+          sleep(1)
+        break
+      port = Port(rport)
+    elif defined(vita):
+      # sceNet has its own SceNetSockaddrIn; Nim's net.recvFrom is unusable here.
+      var rport: uint16
+      byteLen = recvFromVita(
+        reactor.socket.getFd().cint,
+        buf, reactor.debug.maxUdpPacket + headerSize, host, rport
+      )
+      if byteLen < 0:
+        when defined(nettyMagicSleep):
+          sleep(1)
+        break
+      port = Port(rport)
+    else:
+      try:
+        byteLen = reactor.socket.recvFrom(
+          buf, reactor.debug.maxUdpPacket + headerSize, host, port
+        )
+      except:
+        when defined(nettyMagicSleep):
+          sleep(1)
+        break
 
     let address = initAddress(host, port.int)
 
@@ -431,7 +468,14 @@ proc sendMagic(
   packet.addUint32(connId)
   packet.addStr(extra)
 
-  reactor.socket.sendTo(address.host, address.port, packet)
+  when defined(ds3):
+    rawSend3ds(reactor.socket.getFd().cint, address.host,
+               address.port.uint16, packet)
+  elif defined(vita):
+    rawSendVita(reactor.socket.getFd().cint, address.host,
+                address.port.uint16, packet)
+  else:
+    reactor.socket.sendTo(address.host, address.port, packet)
 
 proc disconnect*(reactor: Reactor, conn: Connection) =
   ## Disconnects the connection.
@@ -460,17 +504,77 @@ proc newReactor*(address: Address): Reactor =
   result.maxInFlight = defaultMaxInFlight
 
   result.address = address
-  result.socket = newSocket(
-    Domain.AF_INET,
-    SockType.SOCK_DGRAM,
-    Protocol.IPPROTO_UDP,
-    buffered = false
-  )
-  result.socket.getFd().setBlocking(false)
-  result.socket.bindAddr(result.address.port, result.address.host)
+  when defined(ds3):
+    # Bring up the 3DS network stack before any socket call, then create the fd
+    # directly: SOCU rejects IPPROTO_UDP and Nim's createNativeSocket would OR in
+    # the (undefined) SOCK_CLOEXEC. See src/netty/ctru3ds.nim.
+    ensureSoc()
+    let fd = ctruUdpSocket()
+    if fd.int < 0:
+      raise newException(OSError, "netty: socket() failed on 3DS: " & socErr())
+    result.socket = newSocket(
+      fd.SocketHandle,
+      Domain.AF_INET,
+      SockType.SOCK_DGRAM,
+      Protocol.IPPROTO_UDP,
+      buffered = false
+    )
+  elif defined(vita):
+    # Bring up the Vita net stack (sysmodule + sceNetInit + sceNetCtl) before any
+    # socket call, then create the fd via sceNetSocket (set non-blocking with
+    # SO_NBIO inside). Nim's createNativeSocket can't build a sceNet fd. See
+    # src/netty/vitanet.nim.
+    ensureNet()
+    let fd = vitaUdpSocket()
+    if fd.int < 0:
+      raise newException(OSError, "netty: sceNetSocket failed: " & netErr())
+    result.socket = newSocket(
+      fd.SocketHandle,
+      Domain.AF_INET,
+      SockType.SOCK_DGRAM,
+      Protocol.IPPROTO_UDP,
+      buffered = false
+    )
+  else:
+    result.socket = newSocket(
+      Domain.AF_INET,
+      SockType.SOCK_DGRAM,
+      Protocol.IPPROTO_UDP,
+      buffered = false
+    )
+  when defined(vita):
+    # The fd is a sceNet socket id, not a newlib fd, so setBlocking's fcntl path
+    # would touch the wrong fd table; non-blocking was already set via SO_NBIO.
+    discard
+  else:
+    result.socket.getFd().setBlocking(false)
+  when defined(ds3):
+    # A UDP client (ephemeral port 0) needs no explicit bind: sendto auto-binds,
+    # and SOCU rejects bind to INADDR_ANY:0. Only bind when a specific port is
+    # requested (a 3DS server), and then to the device's own IP (see bindAny3ds).
+    if result.address.port != Port(0):
+      if not bindAny3ds(result.socket.getFd().cint, result.address.port.uint16):
+        raise newException(OSError, "netty: bind() failed on 3DS: " & socErr())
+  elif defined(vita):
+    # A UDP client (ephemeral port 0) needs no explicit bind: sceNetSendto
+    # auto-binds. Only bind when a specific port is requested (a Vita server);
+    # sceNet accepts INADDR_ANY (unlike 3DS SOCU). See vitaBind.
+    if result.address.port != Port(0):
+      if not vitaBind(result.socket.getFd().cint, result.address.port.uint16):
+        raise newException(OSError, "netty: sceNetBind failed: " & netErr())
+  else:
+    result.socket.bindAddr(result.address.port, result.address.host)
 
-  let (_, portLocal) = result.socket.getLocalAddr()
-  result.address.port = portLocal
+  when defined(ds3):
+    # getLocalAddr references struct sockaddr_in6 (libctru has no IPv6); use a
+    # getsockname-based port fetch instead.
+    result.address.port = Port(localPort3ds(result.socket.getFd().cint))
+  elif defined(vita):
+    # getLocalAddr references struct sockaddr_in6; sceNet has its own sockaddr.
+    result.address.port = Port(localPortVita(result.socket.getFd().cint))
+  else:
+    let (_, portLocal) = result.socket.getLocalAddr()
+    result.address.port = portLocal
 
   result.debug.maxUdpPacket = defaultMaxUdpPacket
 
