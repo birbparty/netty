@@ -48,16 +48,47 @@ The §06 plan (following the inputty recipe) assumed `debugScreen.h` uncondition
 (it pulls its own header + `debugScreenFont.c`), plus a leading `#include <stdint.h>`
 (the headers use `uint32_t` without including it). Single-TU, no duplicate symbols.
 
-## Bar 2 — Vita3K emulator converse: **NOT RUN**
+## Bar 3 — physical PS Vita converse: **PASS** (2026-06-09) — definition of done
 
-Pending. Vita3K has a network stack (unlike the 3DS's Azahar), so the converse may
-run in-emulator as a pre-check — but it loads at the link base (hides the `-Wl,-q`
-reloc bug) and its host-LAN `sceNet` bridging is unproven. Corroboration only.
+A `.vpk` built by `scripts/build_vita.sh`, copied to the memory card
+(`ux0:/client_vita.vpk` + `ux0:data/netty_server.txt` → `10.0.0.135:1999`),
+installed via VitaShell, and launched on a **physical PS Vita** completed the full
+netty round-trip over real WiFi.
 
-## Bar 3 — physical PS Vita converse: **NOT RUN** (definition of done)
+Evidence — host `examples/server_lan.nim` (bound `0.0.0.0:1999`, firewall off) log:
 
-Pending hardware. Procedure + first on-device checks in `verify/vita/README.md`
-and §07. PASS = Vita screen shows `REPLY: you said:hi` while the host server logs
-`GOT: hi from <vita-ip>`. The highest-risk unproven runtime facts: `sceNetInit`
-success + WiFi link-up, `SO_NBIO` non-blocking recv, the clock advancing (librt
-stub not shadowing `clock_gettime`), and `-Wl,-q` relocations on a real loader.
+```
+[new] 10.0.0.220:57361
+GOT: hi from 10.0.0.220:57361
+[dead] 10.0.0.220:57361
+```
+
+- `10.0.0.220` is the Vita (distinct from this host at `10.0.0.135`).
+- **Inbound** confirmed server-side: `GOT: hi from 10.0.0.220` — the Vita's
+  `sceNet` UDP reached the host.
+- **Outbound** confirmed on-device: the Vita screen showed `REPLY: you said:hi`
+  (operator-observed).
+- `[dead]` shows a clean disconnect.
+
+This empirically retires the runtime risks the link gate could not: `sceNetInit`
++ WiFi link-up succeed, `SO_NBIO` non-blocking recv drains correctly, the clock
+advances (the empty `librt.a` stub did **not** shadow `clock_gettime` — no
+spurious ~10 s timeout), and the `-Wl,-q` relocations load correctly on a real
+(non-link-base) loader. The host half was independently validated first by a
+host-to-host netty converse against `10.0.0.135:1999` (`CLIENT GOT REPLY: you
+said:hi`), isolating the test to the Vita client path.
+
+Scope of this PASS: the **basic converse** (connect + send + reply). Robustness
+follow-ups (large/fragmented message, sustained ping-pong, idle/timing) transfer
+from `.agents/plans/3ds-robustness` and are a separate effort (§07).
+
+## Bar 2 — Vita3K emulator converse: **NOT CONFIRMED** (superseded by Bar 3)
+
+The app was installed into Vita3K (`ux0:/app/NETY00001`) and booted
+(`Vita3K -r NETY00001`), but no inbound packet reached the host server within the
+observation window, and Vita3K's GUI/console state was not capturable from the
+automation context. Vita3K's host-LAN `sceNet` bridging is the known-unproven
+factor (§07), and it loads at the link base so it could not test `-Wl,-q` anyway.
+Left inconclusive — **Bar 3 on real hardware is the stronger gate and passed**, so
+Bar 2 is not on the critical path. Revisit only if an emulator-only CI signal is
+wanted later.
