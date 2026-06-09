@@ -71,11 +71,13 @@ when defined(ds3):
   const INADDR_ANY = 0'u32
 
   proc bindAny3ds(fd: cint, port: Port): bool =
-    ## Replaces socket.bindAddr — no getAddrInfo.
+    ## Replaces socket.bindAddr — no getAddrInfo. NOTE (hardware finding): SOCU
+    ## rejects bind(INADDR_ANY:0). Bind the device's own IP via gethostid(), as
+    ## the libctru examples do, and only for a *specific* port (a 3DS server).
     var sa: SockAddrIn
     sa.sin_family = AF_INET.uint16
     sa.sin_port = htons(port.uint16)
-    sa.sin_addr.s_addr = INADDR_ANY
+    sa.sin_addr.s_addr = cast[uint32](gethostid())
     result = c_bind(fd, addr sa, sizeof(sa).uint32) == 0
 
   proc rawSend3ds(fd: cint, host: string, port: Port, data: string) =
@@ -89,12 +91,16 @@ when defined(ds3):
                        addr sa, sizeof(sa).uint32)
 ```
 
-**Bind** — replace `result.socket.bindAddr(...)` (`src/netty.nim:470`):
+**Bind** — replace `result.socket.bindAddr(...)` (`src/netty.nim:470`). Hardware
+finding: a UDP **client** (ephemeral port 0) must **skip** the explicit bind —
+SOCU rejects `bind(INADDR_ANY:0)`, and `sendto` auto-binds an ephemeral port
+anyway. Only bind for a specific port (a 3DS server):
 
 ```nim
 when defined(ds3):
-  if not bindAny3ds(result.socket.getFd().cint, result.address.port):
-    raise newException(OSError, "netty: bind() failed on 3DS")
+  if result.address.port != Port(0):           # client (port 0) skips bind
+    if not bindAny3ds(result.socket.getFd().cint, result.address.port.uint16):
+      raise newException(OSError, "netty: bind() failed on 3DS: " & socErr())
 else:
   result.socket.bindAddr(result.address.port, result.address.host)
 ```
