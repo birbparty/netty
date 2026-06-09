@@ -59,5 +59,25 @@ reviewer fixes (sequenceNum base, lastActiveTime timeout baseline, conn-ref
 crash-safety, exact-TOTAL corroboration) work — the harness produces a
 trustworthy verdict.
 
-ON-DEVICE (3DS) ROBUSTNESS RUN: still pending — same hardware-gated step as the
-basic converse. Procedure in .agents/plans/3ds-robustness/07-build-run-procedure.md.
+ON-DEVICE (3DS) ROBUSTNESS RUN: PASS — verified on a real 3DS (10.0.0.91) over
+WiFi against the host echo server (10.0.0.135:1999).
+
+Device sdmc:/netty_robustness.txt:
+```
+large.500=PASS parts~2 / large.1500=PASS parts~4 / large.4096=PASS parts~9
+pp.lockstep ok=300/300 lost=0 rttMs[min/avg/max]=6.0/10.0/27.0 endedBy=complete
+pp.pipe recv=500/500 dupes=0 gaps=0 mism=0 endedBy=complete
+timing wall=1.0s mono=1.0s monotonic=true
+idle.heartbeat survived18s=true
+idle.silentTimeoutS=10.0 (expect ~10)
+idle.reconnect=PASS
+OVERALL=PASS
+```
+Host corroboration (two-signal, exact): server logged `TOTAL msgs=809` on the
+shared connection = 3 large + 300 lock-step + 500 pipelined + 6 heartbeats, then
+`TOTAL msgs=810` after the D3 reconnect (+1 "again"); `largest=4096`. Real WiFi
+RTT (6-27 ms vs ~2 ms loopback) with zero loss/dupes/gaps confirms netty's
+reliability layer holds on device, and `silentTimeoutS=10.0` confirms the device
+clock drives netty's timeouts correctly.
+
+All four §07 robustness checks: PASS on hardware.
