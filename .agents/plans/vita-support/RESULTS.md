@@ -79,8 +79,53 @@ host-to-host netty converse against `10.0.0.135:1999` (`CLIENT GOT REPLY: you
 said:hi`), isolating the test to the Vita client path.
 
 Scope of this PASS: the **basic converse** (connect + send + reply). Robustness
-follow-ups (large/fragmented message, sustained ping-pong, idle/timing) transfer
-from `.agents/plans/3ds-robustness` and are a separate effort (§07).
+follow-ups are recorded below.
+
+## Robustness suite — physical PS Vita: **PASS** (2026-06-09)
+
+The four §07 robustness phases ran on a physical PS Vita
+(`examples/client_vita_robustness.nim`, TITLE_ID `NETY00002`) against the
+verbatim-echo `examples/server_robustness.nim` on the host. **Three independent
+signals agree:**
+
+1. **On-device artifact** `ux0:data/netty_robustness.txt` (pulled off the card —
+   also confirms Vita `writeFile` works):
+
+   ```
+   netty Vita robustness
+   target=10.0.0.135:1999
+   large.500=PASS parts~2
+   large.1500=PASS parts~4
+   large.4096=PASS parts~9
+   pp.lockstep ok=300/300 lost=0 rttMs[min/avg/max]=4.5/8.2/24.5 endedBy=complete
+   pp.pipe recv=500/500 dupes=0 gaps=0 mism=0 endedBy=complete
+   timing wall=1.0s mono=1.0s monotonic=true (expect ~1.0s)
+   idle.heartbeat survived18s=true
+   idle.silentTimeoutS=10.0 (expect ~10)
+   idle.reconnect=PASS
+   OVERALL=PASS
+   ```
+
+2. **On-screen:** `OVERALL=PASS` (operator-observed).
+3. **Host server log:** the Vita (`10.0.0.220:49471`) echoed **809 messages /
+   11788 bytes / largest 4096** on the main connection plus a clean reconnect —
+   **byte-for-byte identical** to a known-PASS desktop reference run, so no
+   lost/dropped/duplicated messages.
+
+What this exercised that the basic converse did not: multi-part fragmentation +
+reassembly (the 4096 B message → 9 UDP parts), sustained throughput (300 lockstep
++ 500 pipelined, in-order, no dup/loss), flow control, clock-rate sanity (ACK/
+resend/timeout clock advances at wall rate), and the idle/timeout/reconnect
+lifecycle (survives 18 s under heartbeat, times out at ~10 s when silent,
+reconnects cleanly). WiFi RTT 4.5/8.2/24.5 ms (min/avg/max) vs ~2/3/5 ms on the
+desktop loopback reference, as expected.
+
+The shared phase logic (`examples/robustness_phases.nim`) is identical across
+desktop / 3DS / Vita; the Vita build added only a `napMs` branch
+(`sceKernelDelayThread`). Validated on desktop first (`OVERALL=PASS`, host
+`TOTAL msgs=809`) to isolate the hardware run to the Vita path. No changes to
+`src/netty.nim` or `src/netty/vitanet.nim` were needed — the port handles load
+as-is.
 
 ## Bar 2 — Vita3K emulator converse: **NOT CONFIRMED** (superseded by Bar 3)
 
