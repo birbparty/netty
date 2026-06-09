@@ -40,7 +40,20 @@ trap cleanup EXIT
 # been observed to miscompile on this toolchain; --opt:none after wins.
 nim c -d:ds3 -d:release --opt:none --out:"$OUT_ELF" "$SRC"
 
-# Package to .3dsx. No --romfs/--smdh: netty has no assets.
-3dsxtool "$OUT_ELF" "$OUT_3DSX"
+# Optional SMDH (icon/title) — purely cosmetic, gated on tool + icon presence so
+# the no-SMDH build keeps working everywhere. Generated fresh from the committed
+# source icon (assets/netty_icon.png); never required for a build to succeed.
+SMDH_ARG=()
+ICON="$REPO_ROOT/assets/netty_icon.png"
+if command -v smdhtool >/dev/null 2>&1 && [[ -f "$ICON" ]]; then
+  SMDH="$REPO_ROOT/netty.smdh"
+  if smdhtool --create "netty" "netty 3DS reliable-UDP" "netty" "$ICON" "$SMDH" >/dev/null 2>&1; then
+    SMDH_ARG=(--smdh="$SMDH")
+  fi
+fi
 
-echo "[build_3ds] built $OUT_3DSX"
+# Package to .3dsx (no --romfs: netty has no assets).
+3dsxtool "$OUT_ELF" "$OUT_3DSX" "${SMDH_ARG[@]}"
+rm -f "$REPO_ROOT/netty.smdh"
+
+echo "[build_3ds] built $OUT_3DSX${SMDH_ARG:+ (with SMDH icon)}"
