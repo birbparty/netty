@@ -7,3 +7,9 @@
 *.exe
 nimcache
 *.flippy
+
+# 3DS build artifacts
+*.3dsx
+
+# generated SMDH (built from assets/netty_icon.png)
+netty.smdh
