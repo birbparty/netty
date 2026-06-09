@@ -35,6 +35,20 @@ TCP is really bad for short latency sensitive messages. TCP was designed for thr
 | connection handling       | yes   | no       | yes     |
 | congestion control        | yes   | no       | yes     |
 
+## Nintendo 3DS
+
+Netty cross-compiles for the Nintendo 3DS (devkitARM + libctru) and has been
+verified conversing with a host server over WiFi on real hardware. See
+[verify/ds3/README.md](verify/ds3/README.md) for the build/run procedure and
+`.agents/plans/3ds-support/` for the design. Quick start:
+
+```sh
+scripts/build_3ds.sh examples/client_3ds.nim   # -> client_3ds.3dsx
+nim c -r examples/server_lan.nim               # host server on 0.0.0.0:1999
+```
+
+The client reads the host IP from `sdmc:/netty_server.txt` (`ip` or `ip:port`).
+
 
 # Echo Server/Client example
 
