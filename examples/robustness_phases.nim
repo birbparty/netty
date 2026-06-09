@@ -14,6 +14,9 @@ import netty, std/[times, monotimes, strutils]
 when defined(ds3):
   proc svcSleepThread(ns: int64) {.importc, header: "<3ds.h>".}
   proc napMs(ms: int) = svcSleepThread(ms.int64 * 1_000_000)
+elif defined(vita):
+  proc sceKernelDelayThread(us: uint32) {.importc, header: "<psp2/kernel/threadmgr.h>".}
+  proc napMs(ms: int) = sceKernelDelayThread((ms * 1000).uint32)
 else:
   import std/os
   proc napMs(ms: int) = sleep(ms)
