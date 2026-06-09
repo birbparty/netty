@@ -491,7 +491,7 @@ proc newReactor*(address: Address): Reactor =
     ensureSoc()
     let fd = ctruUdpSocket()
     if fd.int < 0:
-      raise newException(OSError, "netty: socket() failed on 3DS")
+      raise newException(OSError, "netty: socket() failed on 3DS: " & socErr())
     result.socket = newSocket(
       fd.SocketHandle,
       Domain.AF_INET,
@@ -508,9 +508,12 @@ proc newReactor*(address: Address): Reactor =
     )
   result.socket.getFd().setBlocking(false)
   when defined(ds3):
-    # bindAddr would route through libctru's incomplete getAddrInfo; bind raw.
-    if not bindAny3ds(result.socket.getFd().cint, result.address.port.uint16):
-      raise newException(OSError, "netty: bind() failed on 3DS")
+    # A UDP client (ephemeral port 0) needs no explicit bind: sendto auto-binds,
+    # and SOCU rejects bind to INADDR_ANY:0. Only bind when a specific port is
+    # requested (a 3DS server), and then to the device's own IP (see bindAny3ds).
+    if result.address.port != Port(0):
+      if not bindAny3ds(result.socket.getFd().cint, result.address.port.uint16):
+        raise newException(OSError, "netty: bind() failed on 3DS: " & socErr())
   else:
     result.socket.bindAddr(result.address.port, result.address.host)
 

@@ -44,6 +44,7 @@ type
     sin_family: uint16
     sin_port: uint16
     sin_addr: InAddr
+    sin_zero: array[8, byte]
 
 # --- BSD socket calls (used directly to bypass Nim's socket creation/resolver) ---
 proc c_socket(domain, typ, protocol: cint): cint
@@ -64,14 +65,21 @@ proc ntohs(x: uint16): uint16 {.importc, header: "<arpa/inet.h>".}
 proc inet_aton(cp: cstring, inp: pointer): cint
   {.importc, header: "<arpa/inet.h>".}
 proc inet_ntoa(inp: InAddr): cstring {.importc, header: "<arpa/inet.h>".}
+proc gethostid(): clong {.importc, header: "<unistd.h>".}
 
 proc memalign(align: csize_t, size: csize_t): pointer
   {.importc, header: "<malloc.h>".}
 
+var errno {.importc, header: "<errno.h>".}: cint
+proc strerror(e: cint): cstring {.importc, header: "<string.h>".}
+
+proc socErr*(): string =
+  ## Last C errno as "<n> <text>", for enriching netty's 3DS error messages.
+  $errno & " " & $strerror(errno)
+
 const
   SocAlign = 0x1000
   SocBufferSize = 0x100000'u32   ## 1 MiB, a multiple of 0x1000.
-  INADDR_ANY = 0'u32
 
 var
   socBuf: ptr uint32
@@ -115,13 +123,14 @@ proc ctruUdpSocket*(): cint =
   c_socket(AF_INET, SOCK_DGRAM, 0.cint)
 
 proc bindAny3ds*(fd: cint, port: uint16): bool =
-  ## Replacement for `socket.bindAddr` that avoids getAddrInfo. Always binds
-  ## INADDR_ANY (the requested host is dropped) — fine here: the 3DS client binds
-  ## ephemeral/any and a 3DS server would want all interfaces anyway.
+  ## Replacement for `socket.bindAddr` that avoids getAddrInfo, for a 3DS server
+  ## (a specific port). Binds the device's own IP via gethostid() on that port —
+  ## SOCU rejects INADDR_ANY, so the libctru examples bind gethostid() too. A
+  ## client (ephemeral port 0) skips bind entirely; sendto auto-binds.
   var sa: SockAddrIn
   sa.sin_family = AF_INET.uint16
   sa.sin_port = htons(port)
-  sa.sin_addr.s_addr = INADDR_ANY
+  sa.sin_addr.s_addr = cast[uint32](gethostid())
   result = c_bind(fd, addr sa, sizeof(sa).uint32) == 0
 
 proc rawSend3ds*(fd: cint, host: string, port: uint16, data: string) =

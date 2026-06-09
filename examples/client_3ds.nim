@@ -35,7 +35,7 @@ const KEY_START = 1'u32 shl 3
 
 # --- Configure for your network ----------------------------------------------
 const
-  ServerIp = "192.168.1.50"   # <-- set to this machine's LAN IP
+  ServerIp = "10.0.0.135"   # <-- this machine's LAN IP
   ServerPort = 1999
 
 proc main() =
