@@ -13,3 +13,11 @@ nimcache
 
 # generated SMDH (built from assets/netty_icon.png)
 netty.smdh
+
+# Vita build artifacts (scripts/build_vita.sh). The vendored examples/debugScreen.*
+# sources ARE committed; only the build outputs below are ignored.
+*.velf
+*.vpk
+eboot.bin
+param.sfo
+librt.a
