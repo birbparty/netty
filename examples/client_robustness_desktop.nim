@@ -1,7 +1,8 @@
 ## Desktop verifier for the robustness harness.
 ##
-## Runs the exact same phases as the 3DS client (examples/robustness_phases.nim)
-## against examples/server_robustness.nim, printing each result line to stdout.
+## Runs the exact same phases as the 3DS/Vita clients
+## (examples/robustness_phases.nim) against examples/server_robustness.nim,
+## including sequenced unreliable echo receive, printing each result line to stdout.
 ## Use this to validate the harness LOGIC on the host before building for 3DS:
 ##
 ##   nim c -r examples/server_robustness.nim        # in one terminal

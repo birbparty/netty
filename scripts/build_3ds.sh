@@ -28,11 +28,19 @@ if [[ ! -x "$GCC" ]] || ! command -v 3dsxtool >/dev/null 2>&1; then
   exit 0
 fi
 
+LOCK_DIR="$REPO_ROOT/.console-build.lock"
+while ! mkdir "$LOCK_DIR" 2>/dev/null; do
+  sleep 1
+done
+
 # Nim's --os:linux injects -ldl and -lrt; the 3DS has neither. Empty archives
 # satisfy the linker (netty never calls dlopen; clock_* come from libctru).
 "$AR" rcs "$REPO_ROOT/libdl.a"
 "$AR" rcs "$REPO_ROOT/librt.a"
-cleanup() { rm -f "$REPO_ROOT/libdl.a" "$REPO_ROOT/librt.a"; }
+cleanup() {
+  rm -f "$REPO_ROOT/libdl.a" "$REPO_ROOT/librt.a"
+  rmdir "$LOCK_DIR" 2>/dev/null || true
+}
 trap cleanup EXIT
 
 # cpu/os/mm/passC/passL come from nim.cfg's @if ds3 block.

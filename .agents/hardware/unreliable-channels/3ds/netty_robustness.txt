@@ -1,0 +1,12 @@
+target=10.0.0.135:1999
+large.500=PASS parts~2
+large.1500=PASS parts~4
+large.4096=PASS parts~9
+pp.lockstep ok=300/300 lost=0 rttMs[min/avg/max]=7.0/11.7/262.0 endedBy=complete
+pp.pipe recv=500/500 dupes=0 gaps=0 mism=0 endedBy=complete
+unrel.seq recv=69/500 lossPct=86.2 staleDup=0 reliable=10/10 mism=0 bad=0
+timing wall=1.0s mono=1.0s monotonic=true (expect ~1.0s)
+idle.heartbeat survived18s=true
+idle.silentTimeoutS=10.0 (expect ~10)
+idle.reconnect=PASS
+OVERALL=PASS

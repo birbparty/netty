@@ -131,6 +131,65 @@ proc phasePipelined(c: Reactor, conn: Connection, note: NoteProc,
     [$recvd, $count, $dupes, $gaps, $mism, endedBy]
   recvd == count and dupes == 0 and gaps == 0 and mism == 0
 
+proc phaseUnreliableSequenced(c: Reactor, conn: Connection, note: NoteProc,
+                              count = 500): bool =
+  ## Phase E: sequenced unreliable latest-wins traffic while reliable pings
+  ## still round-trip. Drains c.messages directly because channel matters.
+  const reliableEvery = 50
+  var reliableSent = 0
+  for n in 0 ..< count:
+    c.sendUnreliableSequenced(conn, "useq " & $n)
+    if n mod reliableEvery == 0:
+      c.send(conn, "urel ping " & $reliableSent)
+      inc reliableSent
+
+  var
+    unreliableRecv = 0
+    reliableRecv = 0
+    staleOrDup = 0
+    badChannel = 0
+    reliableMismatch = 0
+    lastPayloadSeq = -1
+
+  let deadline = epochTime() + 10.0
+  while reliableRecv < reliableSent and epochTime() < deadline:
+    c.tick()
+    for m in c.messages:
+      case m.channel
+      of UnreliableSequenced:
+        if m.data.startsWith("useq "):
+          let payloadSeq = parseInt(m.data[5 .. ^1])
+          if payloadSeq <= lastPayloadSeq:
+            inc staleOrDup
+          else:
+            lastPayloadSeq = payloadSeq
+            inc unreliableRecv
+        else:
+          inc badChannel
+      of Reliable:
+        let expected = "urel ping " & $reliableRecv
+        if m.data == expected:
+          inc reliableRecv
+        elif m.data.startsWith("urel ping "):
+          inc reliableMismatch
+        else:
+          inc badChannel
+      of Unreliable:
+        inc badChannel
+    if c.deadConnections.len > 0:
+      break
+    napMs(1)
+
+  let lossPct =
+    if count > 0: 100.0 * (count - unreliableRecv).float / count.float
+    else: 0.0
+  note "unrel.seq recv=$1/$2 lossPct=$3 staleDup=$4 reliable=$5/$6 mism=$7 bad=$8" %
+    [$unreliableRecv, $count, fmt1(lossPct), $staleOrDup,
+     $reliableRecv, $reliableSent, $reliableMismatch, $badChannel]
+
+  unreliableRecv > 0 and reliableRecv == reliableSent and staleOrDup == 0 and
+    reliableMismatch == 0 and badChannel == 0 and c.deadConnections.len == 0
+
 proc phaseTiming(c: Reactor, note: NoteProc): bool =
   ## Phase C: the clock advances at wall-clock rate (drives ACK/resend/timeout).
   var samples: seq[float]
@@ -202,6 +261,8 @@ proc runRobustness*(c: Reactor, ip: string, port: int,
   allOk = phaseLockstep(c, conn, note) and allOk
   if not flush.isNil: flush("")
   allOk = phasePipelined(c, conn, note) and allOk
+  if not flush.isNil: flush("")
+  allOk = phaseUnreliableSequenced(c, conn, note) and allOk
   if not flush.isNil: flush("")
   allOk = phaseTiming(c, note) and allOk
   if not flush.isNil: flush("")

@@ -1,9 +1,10 @@
 ## netty robustness exerciser for the Nintendo 3DS (§07 validation).
 ##
 ## Runs the shared phases (examples/robustness_phases.nim) on real hardware:
-## large-message fragmentation, sustained ping-pong, clock/timing sanity, and
-## idle/timeout/reconnect. Reads the server IP from sdmc:/netty_server.txt and
-## writes an incremental machine-readable report to sdmc:/netty_robustness.txt.
+## large-message fragmentation, sustained ping-pong, sequenced unreliable echo
+## receive, clock/timing sanity, and idle/timeout/reconnect. Reads the server IP
+## from sdmc:/netty_server.txt and writes an incremental machine-readable report
+## to sdmc:/netty_robustness.txt.
 ##
 ##   scripts/build_3ds.sh examples/client_3ds_robustness.nim
 ##

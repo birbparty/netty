@@ -31,15 +31,22 @@ if [[ ! -x "$GCC" ]] || ! command -v vita-make-fself >/dev/null 2>&1; then
   exit 0
 fi
 
+LOCK_DIR="$REPO_ROOT/.console-build.lock"
+while ! mkdir "$LOCK_DIR" 2>/dev/null; do
+  sleep 1
+done
+
 # Nim's --os:linux injects -lrt; VitaSDK has no librt.a (it DOES ship a real
 # libdl.a, so -ldl needs no stub — opposite of the 3DS build). An empty archive
 # satisfies the injected -lrt; clock_* come from the real newlib/Sce impls, so the
-# stub must stay empty and not shadow them.
+# stub must stay empty and not shadow them. The stub lives at repo root because
+# the cross linker resolves Nim's injected -lrt via nim.cfg's later -L.
 "$AR" rcs "$REPO_ROOT/librt.a"
 cleanup() {
   rm -f "$REPO_ROOT/librt.a" "$OUT_ELF" "$SRC_DIR/$NAME.velf" \
         "$REPO_ROOT/eboot.bin" "$REPO_ROOT/param.sfo"
   rm -rf "$REPO_ROOT/vpk_stage"
+  rmdir "$LOCK_DIR" 2>/dev/null || true
 }
 trap cleanup EXIT
 

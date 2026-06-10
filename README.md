@@ -10,7 +10,7 @@
 
 ## About
 
-Netty is a reliable connection over UDP aimed at games. Normally UDP packets can get duplicated, dropped, or come out of order. Netty makes sure packets are not duplicated, re-sends them if they get dropped, and all packets come in order. UDP packets might also get split if they are above 512 bytes and also can fail to be sent if they are bigger than 1-2k. Netty breaks up big packets and sends them in pieces making sure each piece comes reliably in order. Finally sometimes it's impossible for two clients to communicate direclty with TCP because of NATs, but Netty provides hole punching which allows them to connect.
+Netty is a connection over UDP aimed at games. Normally UDP packets can get duplicated, dropped, or come out of order. Netty's default `send` path makes sure packets are not duplicated, re-sends them if they get dropped, and all packets come in order. UDP packets might also get split if they are above 512 bytes and also can fail to be sent if they are bigger than 1-2k. Netty breaks up big reliable packets and sends them in pieces making sure each piece comes reliably in order. For latest-only game state, Netty also exposes single-packet unreliable and unreliable-sequenced sends. Finally sometimes it's impossible for two clients to communicate direclty with TCP because of NATs, but Netty provides hole punching which allows them to connect.
 
 ### Documentation
 
@@ -31,9 +31,39 @@ TCP is really bad for short latency sensitive messages. TCP was designed for thr
 | packet splitting          | yes   | no       | yes     |
 | packet retry              | yes   | no       | yes     |
 | packet reduplication      | yes   | no       | yes     |
+| unreliable channel        | no    | yes      | yes     |
+| unreliable sequenced      | no    | no       | yes     |
 | hole punch through        | no    | yes      | yes     |
 | connection handling       | yes   | no       | yes     |
 | congestion control        | yes   | no       | yes     |
+
+## Channels
+
+The default `send(conn, data)` channel is reliable and ordered. Received
+messages from this path have `msg.channel == Reliable` and a cumulative
+`msg.sequenceNum`.
+
+`sendUnreliable(conn, data)` sends one datagram once. It is never acked,
+retried, fragmented, or counted against the reliable in-flight window. Received
+messages have `msg.channel == Unreliable` and `msg.sequenceNum == 0`.
+
+`sendUnreliableSequenced(conn, data)` is also single-packet and fire-and-forget,
+but adds a per-connection 32-bit sequence number. Receivers drop sequenced
+unreliable packets whose sequence is not newer than the highest accepted
+sequenced unreliable packet for that connection. Received messages have
+`msg.channel == UnreliableSequenced` and `msg.sequenceNum` set to the packet
+sequence.
+
+Use `maxUnreliablePayload(reactor)` and
+`maxUnreliableSequencedPayload(reactor)` to size packets. Both return
+`reactor.debug.maxUdpPacket`; the default is 492 bytes. Oversized unreliable
+payloads raise a `Defect` instead of fragmenting.
+
+Unreliable packets from unknown connection ids are dropped and do not establish
+connections. If a client sends unreliable traffic before the remote side has
+accepted the first reliable packet for that connection, the remote may drop that
+traffic. Consumers that also use Nim's threaded `system.Channel[T]` can qualify
+the enum as `netty.Channel`.
 
 ## Nintendo 3DS
 

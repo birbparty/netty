@@ -1,0 +1,43 @@
+ROBUSTNESS-SERVER listening on 0.0.0.0:1999
+EVT new 10.0.0.91:50652
+STAT msgs=1 bytes=500 largest=500
+STAT msgs=2 bytes=2000 largest=1500
+STAT msgs=3 bytes=6096 largest=4096
+STAT msgs=100 bytes=6765 largest=4096
+STAT msgs=200 bytes=7562 largest=4096
+STAT msgs=300 bytes=8362 largest=4096
+STAT msgs=400 bytes=8958 largest=4096
+STAT msgs=500 bytes=9655 largest=4096
+STAT msgs=600 bytes=10355 largest=4096
+STAT msgs=700 bytes=11055 largest=4096
+STAT msgs=800 bytes=11755 largest=4096
+STAT msgs=900 bytes=12485 largest=4096
+STAT msgs=1000 bytes=13272 largest=4096
+STAT msgs=1100 bytes=14072 largest=4096
+STAT msgs=1200 bytes=14872 largest=4096
+STAT msgs=1300 bytes=15672 largest=4096
+EVT new 10.0.0.220:60615
+STAT msgs=1317 bytes=16276 largest=4096
+STAT msgs=1318 bytes=17776 largest=4096
+STAT msgs=1319 bytes=21872 largest=4096
+STAT msgs=1400 bytes=22424 largest=4096
+STAT msgs=1500 bytes=23204 largest=4096
+STAT msgs=1600 bytes=24004 largest=4096
+STAT msgs=1700 bytes=24630 largest=4096
+STAT msgs=1800 bytes=25309 largest=4096
+STAT msgs=1900 bytes=26009 largest=4096
+STAT msgs=2000 bytes=26709 largest=4096
+STAT msgs=2100 bytes=27409 largest=4096
+STAT msgs=2200 bytes=28139 largest=4096
+STAT msgs=2300 bytes=28914 largest=4096
+STAT msgs=2400 bytes=29702 largest=4096
+EVT dead 10.0.0.91:50652
+TOTAL msgs=2401 bytes=29704 largest=4096
+EVT new 10.0.0.91:50652
+EVT dead 10.0.0.91:50652
+TOTAL msgs=2405 bytes=29715 largest=4096
+EVT dead 10.0.0.220:60615
+TOTAL msgs=2405 bytes=29715 largest=4096
+EVT new 10.0.0.220:60615
+EVT dead 10.0.0.220:60615
+TOTAL msgs=2406 bytes=29720 largest=4096

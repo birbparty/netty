@@ -1,9 +1,10 @@
 ## netty robustness exerciser for the Sony PS Vita (§07 validation).
 ##
 ## Runs the shared phases (examples/robustness_phases.nim) on real hardware:
-## large-message fragmentation, sustained ping-pong, clock/timing sanity, and
-## idle/timeout/reconnect. Reads the server IP from ux0:data/netty_server.txt and
-## writes an incremental machine-readable report to ux0:data/netty_robustness.txt.
+## large-message fragmentation, sustained ping-pong, sequenced unreliable echo
+## receive, clock/timing sanity, and idle/timeout/reconnect. Reads the server IP
+## from ux0:data/netty_server.txt and writes an incremental machine-readable
+## report to ux0:data/netty_robustness.txt.
 ##
 ##   scripts/build_vita.sh examples/client_vita_robustness.nim
 ##

@@ -8,6 +8,30 @@ proc nextPort(): int =
   result = nextPortNumber
   inc nextPortNumber
 
+proc establish(client, server: Reactor): Connection =
+  result = client.connect(server.address)
+  client.send(result, "hello")
+  client.tick()
+  server.tick()
+  doAssert server.messages.len == 1
+  doAssert server.messages[0].channel == Reliable
+  doAssert server.messages[0].data == "hello"
+  client.tick()
+  doAssert result.sendParts.len == 0
+
+proc sequencedPacket(connId, sequenceNum: uint32, data: string): string =
+  result = newStringOfCap(unreliableSequencedHeaderSize + data.len)
+  result.addUint32(unreliableSequencedMagic)
+  result.addUint32(connId)
+  result.addUint32(sequenceNum)
+  result.addStr(data)
+
+proc unreliablePacket(connId: uint32, data: string): string =
+  result = newStringOfCap(unreliableHeaderSize + data.len)
+  result.addUint32(unreliableMagic)
+  result.addUint32(connId)
+  result.addStr(data)
+
 block:
   # Text simple send.
   var server = newReactor("127.0.0.1", nextPort())
@@ -18,6 +42,248 @@ block:
   server.tick()
   doAssert server.messages.len == 1
   doAssert server.messages[0].data == "hi"
+  doAssert server.messages[0].channel == Reliable
+
+block:
+  # Unreliable send/receive.
+  var server = newReactor("127.0.0.1", nextPort())
+  var client = newReactor("127.0.0.1", nextPort())
+  var c2s = establish(client, server)
+
+  client.sendUnreliable(c2s, "snap")
+  client.tick()
+  server.tick()
+
+  doAssert server.messages.len == 1
+  doAssert server.messages[0].data == "snap"
+  doAssert server.messages[0].channel == Unreliable
+  doAssert server.messages[0].sequenceNum == 0
+  doAssert server.messages[0].conn == server.connections[0]
+
+block:
+  # Unreliable sequenced send/receive.
+  var server = newReactor("127.0.0.1", nextPort())
+  var client = newReactor("127.0.0.1", nextPort())
+  var c2s = establish(client, server)
+
+  for i in 0.uint32 ..< 3.uint32:
+    client.sendUnreliableSequenced(c2s, "seq " & $i)
+    client.tick()
+    server.tick()
+    doAssert server.messages.len == 1
+    doAssert server.messages[0].channel == UnreliableSequenced
+    doAssert server.messages[0].sequenceNum == i
+    doAssert server.messages[0].data == "seq " & $i
+
+block:
+  # Unreliable sequenced stale and duplicate drop.
+  var server = newReactor("127.0.0.1", nextPort())
+  var client = newReactor("127.0.0.1", nextPort())
+  var c2s = establish(client, server)
+
+  client.rawSend(c2s.address, sequencedPacket(c2s.id, 10, "seq 10"))
+  client.tick()
+  server.tick()
+  doAssert server.messages.len == 1
+  doAssert server.messages[0].channel == UnreliableSequenced
+  doAssert server.messages[0].sequenceNum == 10
+  doAssert server.messages[0].data == "seq 10"
+
+  client.rawSend(c2s.address, sequencedPacket(c2s.id, 9, "seq 9"))
+  client.tick()
+  server.tick()
+  doAssert server.messages.len == 0
+
+  client.rawSend(c2s.address, sequencedPacket(c2s.id, 10, "seq 10 again"))
+  client.tick()
+  server.tick()
+  doAssert server.messages.len == 0
+
+block:
+  # Unreliable payload size limits.
+  var server = newReactor("127.0.0.1", nextPort())
+  var client = newReactor("127.0.0.1", nextPort())
+  var c2s = establish(client, server)
+
+  doAssert client.maxUnreliablePayload() == client.debug.maxUdpPacket
+  doAssert client.maxUnreliableSequencedPayload() == client.debug.maxUdpPacket
+
+  doAssertRaises(Defect):
+    client.sendUnreliable(c2s, newString(client.maxUnreliablePayload() + 1))
+  doAssertRaises(Defect):
+    client.sendUnreliableSequenced(
+      c2s, newString(client.maxUnreliableSequencedPayload() + 1)
+    )
+
+  let atLimit = newString(client.maxUnreliablePayload())
+  client.sendUnreliable(c2s, atLimit)
+  client.tick()
+  server.tick()
+  doAssert server.messages.len == 1
+  doAssert server.messages[0].data == atLimit
+
+  server.debug.maxUdpPacket = 64
+  client.debug.maxUdpPacket = 64
+  let smallLimit = newString(client.maxUnreliableSequencedPayload())
+  client.sendUnreliableSequenced(c2s, smallLimit)
+  client.tick()
+  server.tick()
+  doAssert server.messages.len == 1
+  doAssert server.messages[0].data == smallLimit
+
+block:
+  # Unreliable unknown connection drop.
+  var server = newReactor("127.0.0.1", nextPort())
+  var client = newReactor("127.0.0.1", nextPort())
+  let connId = 0x12345678.uint32
+
+  client.rawSend(server.address, unreliablePacket(connId, "ghost"))
+  client.rawSend(server.address, sequencedPacket(connId, 1, "ghost seq"))
+  client.tick()
+  server.tick()
+
+  doAssert server.newConnections.len == 0
+  doAssert server.connections.len == 0
+  doAssert server.messages.len == 0
+
+block:
+  # Unreliable drop rate is fire-and-forget.
+  var server = newReactor("127.0.0.1", nextPort())
+  var client = newReactor("127.0.0.1", nextPort())
+  var c2s = establish(client, server)
+
+  client.debug.dropRate = 1.0
+  client.sendUnreliable(c2s, "drop")
+  client.sendUnreliableSequenced(c2s, "drop seq")
+  client.tick()
+  server.tick()
+  doAssert server.messages.len == 0
+
+  client.debug.dropRate = 0.0
+  client.tick()
+  server.tick()
+  doAssert server.messages.len == 0
+
+  client.sendUnreliable(c2s, "fresh")
+  client.sendUnreliableSequenced(c2s, "fresh seq")
+  client.tick()
+  server.tick()
+  doAssert server.messages.len == 2
+
+block:
+  # Unreliable receive-side drop rate.
+  var server = newReactor("127.0.0.1", nextPort())
+  var client = newReactor("127.0.0.1", nextPort())
+  var c2s = establish(client, server)
+
+  server.debug.dropRate = 1.0
+  client.sendUnreliable(c2s, "drop")
+  client.tick()
+  server.tick()
+  doAssert server.messages.len == 0
+
+  server.debug.dropRate = 0.0
+  client.sendUnreliable(c2s, "fresh")
+  client.tick()
+  server.tick()
+  doAssert server.messages.len == 1
+  doAssert server.messages[0].data == "fresh"
+
+block:
+  # Unreliable packets refresh activity for known connections.
+  var server = newReactor("127.0.0.1", nextPort())
+  var client = newReactor("127.0.0.1", nextPort())
+  var c2s = establish(client, server)
+
+  for t in [2.0, 5.0, 8.0, 11.0]:
+    client.debug.tickTime = t
+    server.debug.tickTime = t
+    client.sendUnreliable(c2s, "hb")
+    client.tick()
+    server.tick()
+    doAssert server.deadConnections.len == 0
+    doAssert server.connections.len == 1
+
+  server.debug.tickTime = 11.0 + connTimeout
+  server.tick()
+  doAssert server.deadConnections.len == 1
+
+block:
+  # Read/send latency applies to reliable and unreliable messages.
+  var server = newReactor("127.0.0.1", nextPort())
+  var client = newReactor("127.0.0.1", nextPort())
+  client.debug.tickTime = 1.0
+  server.debug.tickTime = 1.0
+  client.tick()
+  server.tick()
+  var c2s = client.connect(server.address)
+
+  server.debug.readLatency = 0.5
+  client.send(c2s, "reliable")
+  client.tick()
+  server.tick()
+  doAssert server.messages.len == 0
+  server.debug.tickTime = 1.6
+  server.tick()
+  doAssert server.messages.len == 1
+  doAssert server.messages[0].data == "reliable"
+
+  client.debug.tickTime = 2.0
+  server.debug.tickTime = 2.0
+  client.debug.sendLatency = 0.5
+  client.sendUnreliable(c2s, "delayed send")
+  client.tick()
+  server.tick()
+  doAssert server.messages.len == 0
+  client.debug.tickTime = 2.6
+  client.tick()
+  server.tick()
+  doAssert server.messages.len == 0
+  server.debug.tickTime = 2.6
+  server.tick()
+  doAssert server.messages.len == 1
+  doAssert server.messages[0].data == "delayed send"
+
+block:
+  # Unreliable traffic does not consume reliable flow control.
+  var server = newReactor("127.0.0.1", nextPort())
+  var client = newReactor("127.0.0.1", nextPort())
+  client.debug.maxUdpPacket = 100
+  client.maxInFlight = 100
+  var c2s = establish(client, server)
+
+  var buffer = newString(500)
+  client.send(c2s, buffer)
+  for i in 0 ..< 20:
+    client.sendUnreliable(c2s, "u" & $i)
+  client.tick()
+
+  doAssert c2s.stats.saturated == true
+  doAssert c2s.stats.inFlight == 100
+  doAssert c2s.sendParts.len == 5
+
+block:
+  # Mixed reliable/unreliable traffic.
+  var server = newReactor("127.0.0.1", nextPort())
+  var client = newReactor("127.0.0.1", nextPort())
+  var c2s = establish(client, server)
+  var buffer = newString(2000)
+
+  client.send(c2s, buffer)
+  for i in 0 ..< 10:
+    client.sendUnreliable(c2s, "u" & $i)
+    client.sendUnreliableSequenced(c2s, "s" & $i)
+
+  var gotReliable = false
+  for i in 0 ..< 20:
+    client.tick()
+    server.tick()
+    for msg in server.messages:
+      if msg.channel == Reliable and msg.data == buffer:
+        gotReliable = true
+    if gotReliable:
+      break
+  doAssert gotReliable
 
 block:
   # Tewxt sends and acks.

@@ -13,13 +13,23 @@ const
   ackMagic = 0xFF33FF11.uint32
   disconnectMagic = 0xFF77FF99.uint32
   punchMagic = 0x00000000.uint32
-  headerSize = 4 + 4 + 4 + 2 + 2
+  unreliableMagic = 0xFF55FF22.uint32
+  unreliableSequencedMagic = 0xFFAAFF44.uint32
+  reliableHeaderSize = 4 + 4 + 4 + 2 + 2
+  unreliableHeaderSize = 4 + 4
+  unreliableSequencedHeaderSize = 4 + 4 + 4
+  headerSize = reliableHeaderSize
   ackTime = 0.250     ## Seconds to wait before sending the packet again.
   connTimeout = 10.00 ## Seconds to wait until timing-out the connection.
   defaultMaxUdpPacket = 508 - headerSize
   defaultMaxInFlight = 25_000
 
 type
+  Channel* = enum
+    Reliable
+    Unreliable
+    UnreliableSequenced
+
   Address* = object
     ## A host/port of the client.
     host*: string
@@ -63,8 +73,13 @@ type
 
     sendParts: seq[Part]    ## Parts queued to be sent.
     recvParts: seq[Part]    ## Parts that have been read from the socket.
+    sendUnreliablePackets: seq[UnreliablePacket]
+    recvMessages: seq[PendingMessage]
     sendSequenceNum: uint32 ## Next message sequence num when sending.
     recvSequenceNum: uint32 ## Next message sequence number to receive.
+    sendUnreliableSequenceNum: uint32
+    recvUnreliableSequenceNum: uint32
+    recvUnreliableSequencedSet: bool
 
   Part = ref object
     ## Part of a Message.
@@ -80,10 +95,22 @@ type
     acked: bool
     ackedTime: float64
 
+  UnreliablePacket = object
+    channel: Channel
+    connId: uint32
+    sequenceNum: uint32
+    data: string
+    queuedTime: float64
+
   Message* = object
     conn*: Connection
     sequenceNum*: uint32
+    channel*: Channel
     data*: string
+
+  PendingMessage = object
+    msg: Message
+    receivedTime: float64
 
 func initAddress*(host: string, port: int): Address =
   result.host = host
@@ -140,7 +167,7 @@ func read(reactor: Reactor, conn: Connection): (bool, Message) =
   var good = true
   for i in 0.uint16 ..< numParts:
     if conn.recvParts[i].ackedTime + reactor.debug.readLatency > reactor.time:
-      break
+      return
 
     if not(conn.recvParts[i].sequenceNum == sequenceNum and
       conn.recvParts[i].numParts == numParts and
@@ -154,12 +181,13 @@ func read(reactor: Reactor, conn: Connection): (bool, Message) =
   result[0] = true
   result[1].conn = conn
   result[1].sequenceNum = sequenceNum
+  result[1].channel = Reliable
 
   for i in 0.uint16 ..< numParts:
     result[1].data.add(conn.recvParts[i].data)
 
   inc conn.recvSequenceNum
-  conn.recvParts.delete(0, numParts - 1)
+  conn.recvParts.delete(0 .. numParts.int - 1)
 
 func divideAndSend(reactor: Reactor, conn: Connection, data: string) =
   ## Divides a packet into parts and gets it ready to be sent.
@@ -243,6 +271,33 @@ proc sendNeededParts(reactor: Reactor) =
     conn.stats.inFlight = inFlight
     conn.stats.saturated = saturated
 
+proc sendNeededUnreliablePackets(reactor: Reactor) =
+  for conn in reactor.connections:
+    var i = 0
+    while i < conn.sendUnreliablePackets.len:
+      let packetInfo = conn.sendUnreliablePackets[i]
+      if packetInfo.queuedTime + reactor.debug.sendLatency > reactor.time:
+        inc i
+        continue
+
+      let headerLen =
+        if packetInfo.channel == UnreliableSequenced:
+          unreliableSequencedHeaderSize
+        else:
+          unreliableHeaderSize
+      var packet = newStringOfCap(headerLen + packetInfo.data.len)
+      if packetInfo.channel == UnreliableSequenced:
+        packet.addUint32(unreliableSequencedMagic)
+        packet.addUint32(packetInfo.connId)
+        packet.addUint32(packetInfo.sequenceNum)
+      else:
+        packet.addUint32(unreliableMagic)
+        packet.addUint32(packetInfo.connId)
+      packet.addStr(packetInfo.data)
+
+      reactor.rawSend(conn.address, packet)
+      conn.sendUnreliablePackets.delete(i)
+
 proc sendSpecial(
   reactor: Reactor, conn: Connection, part: Part, magic: uint32
 ) =
@@ -274,7 +329,7 @@ func deleteAckedParts(reactor: Reactor) =
         minTime = min(minTime, part.queuedTime)
 
       conn.stats.latencyTs.add((reactor.time - minTime).float32)
-      conn.sendParts.delete(0, pos - 1)
+      conn.sendParts.delete(0 .. pos - 1)
 
     conn.stats.throughputTs.add(reactor.time, bytesAcked.float64)
 
@@ -320,10 +375,15 @@ proc readParts(reactor: Reactor) =
           sleep(1)
         break
 
+    if byteLen < 4:
+      continue
+
     let address = initAddress(host, port.int)
 
     var magic = buf.readUint32(0)
     if magic == disconnectMagic:
+      if byteLen < 8:
+        continue
       let connId = buf.readUint32(4)
       var conn = reactor.getConn(connId)
       if conn != nil:
@@ -335,17 +395,39 @@ proc readParts(reactor: Reactor) =
       # echo &"Received punch through from {address}"
       continue
 
-    if byteLen < headerSize:
-      # A valid packet will have at least the header.
-      # echo &"Received packet of invalid size {reactor.address}"
-      break
+    let minHeaderSize =
+      if magic == unreliableMagic:
+        unreliableHeaderSize
+      elif magic == unreliableSequencedMagic:
+        unreliableSequencedHeaderSize
+      else:
+        reliableHeaderSize
+
+    if byteLen < minHeaderSize:
+      continue
+
+    if magic != partMagic and magic != ackMagic and
+      magic != unreliableMagic and magic != unreliableSequencedMagic:
+      # Unrecognized packet
+      continue
 
     var part = Part()
-    part.sequenceNum = buf.readUint32(4)
-    part.connId = buf.readUint32(8)
-    part.partNum = buf.readUint16(12)
-    part.numParts = buf.readUint16(14)
-    part.data = buf.readStr(16, buf.len - 1)
+    if magic == partMagic or magic == ackMagic:
+      part.sequenceNum = buf.readUint32(4)
+      part.connId = buf.readUint32(8)
+      part.partNum = buf.readUint16(12)
+      part.numParts = buf.readUint16(14)
+      part.data = buf.readStr(reliableHeaderSize, byteLen - reliableHeaderSize)
+    elif magic == unreliableMagic:
+      part.connId = buf.readUint32(4)
+      part.data = buf.readStr(unreliableHeaderSize, byteLen - unreliableHeaderSize)
+    elif magic == unreliableSequencedMagic:
+      part.connId = buf.readUint32(4)
+      part.sequenceNum = buf.readUint32(8)
+      part.data = buf.readStr(
+        unreliableSequencedHeaderSize,
+        byteLen - unreliableSequencedHeaderSize
+      )
 
     var conn = reactor.getConn(part.connId)
     if conn == nil:
@@ -400,6 +482,29 @@ proc readParts(reactor: Reactor) =
             p.acked = true
             p.ackedTime = reactor.time
 
+    elif magic == unreliableMagic:
+      conn.recvMessages.add(PendingMessage(
+        msg: Message(conn: conn, sequenceNum: 0, channel: Unreliable, data: part.data),
+        receivedTime: reactor.time
+      ))
+
+    elif magic == unreliableSequencedMagic:
+      if conn.recvUnreliableSequencedSet and
+        part.sequenceNum <= conn.recvUnreliableSequenceNum:
+        continue
+
+      conn.recvUnreliableSequencedSet = true
+      conn.recvUnreliableSequenceNum = part.sequenceNum
+      conn.recvMessages.add(PendingMessage(
+        msg: Message(
+          conn: conn,
+          sequenceNum: part.sequenceNum,
+          channel: UnreliableSequenced,
+          data: part.data
+        ),
+        receivedTime: reactor.time
+      ))
+
     else:
       # Unrecognized packet
       discard
@@ -412,6 +517,14 @@ func combineParts(reactor: Reactor) =
         reactor.messages.add(msg)
       else:
         break
+
+    var i = 0
+    while i < conn.recvMessages.len:
+      if conn.recvMessages[i].receivedTime + reactor.debug.readLatency >
+        reactor.time:
+        break
+      reactor.messages.add(conn.recvMessages[i].msg)
+      conn.recvMessages.delete(i)
 
 func timeoutConnections(reactor: Reactor) =
   ## See if any connections have timed out.
@@ -435,6 +548,7 @@ proc tick*(reactor: Reactor) =
   reactor.messages.setLen(0)
 
   reactor.sendNeededParts()
+  reactor.sendNeededUnreliablePackets()
   reactor.readParts()
   reactor.combineParts()
   reactor.deleteAckedParts()
@@ -455,6 +569,47 @@ func connect*(reactor: Reactor, host: string, port: int): Connection =
 func send*(reactor: Reactor, conn: Connection, data: string) =
   assert reactor.id == conn.reactorId
   reactor.divideAndSend(conn, data)
+
+func maxUnreliablePayload*(reactor: Reactor): int =
+  reactor.debug.maxUdpPacket
+
+func maxUnreliableSequencedPayload*(reactor: Reactor): int =
+  reactor.debug.maxUdpPacket
+
+proc queueUnreliable(
+  reactor: Reactor,
+  conn: Connection,
+  channel: Channel,
+  data: string
+) =
+  assert reactor.id == conn.reactorId
+  assert data.len != 0
+
+  let maxPayload =
+    if channel == UnreliableSequenced:
+      reactor.maxUnreliableSequencedPayload()
+    else:
+      reactor.maxUnreliablePayload()
+  if data.len > maxPayload:
+    raise newException(Defect, "netty: unreliable payload exceeds maximum")
+
+  var packet = UnreliablePacket(
+    channel: channel,
+    connId: conn.id,
+    data: data,
+    queuedTime: reactor.time
+  )
+  if channel == UnreliableSequenced:
+    packet.sequenceNum = conn.sendUnreliableSequenceNum
+    inc conn.sendUnreliableSequenceNum
+
+  conn.sendUnreliablePackets.add(packet)
+
+proc sendUnreliable*(reactor: Reactor, conn: Connection, data: string) =
+  reactor.queueUnreliable(conn, Unreliable, data)
+
+proc sendUnreliableSequenced*(reactor: Reactor, conn: Connection, data: string) =
+  reactor.queueUnreliable(conn, UnreliableSequenced, data)
 
 proc sendMagic(
   reactor: Reactor,
